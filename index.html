@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>江翠美食地圖</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif; display: flex; height: 100vh; background: #f8fafc; color: #0f172a; }
+    #sidebar { width: 380px; max-width: 100%; display: flex; flex-direction: column; border-right: 1px solid #e2e8f0; background: #fff; z-index: 2; }
+    #header { padding: 14px 16px; border-bottom: 1px solid #e2e8f0; }
+    .top-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+    .top-bar h1 { margin: 0; font-size: 17px; }
+    .top-actions { display: flex; gap: 6px; }
+    .btn { border: 1px solid #cbd5e1; background: #fff; color: #0f172a; padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+    .btn:hover { border-color: #2563eb; color: #2563eb; }
+    .btn-primary { background: #2563eb; color: #fff; border-color: #2563eb; }
+    .btn-primary:hover { opacity: 0.9; color: #fff; }
+    #search { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; }
+    #filters { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .chip { border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; padding: 4px 10px; border-radius: 999px; font-size: 12px; cursor: pointer; }
+    .chip.active { background: #2563eb; color: #fff; border-color: #2563eb; }
+    #banner { display: none; background: #fef3c7; color: #92400e; font-size: 12px; padding: 8px 12px; border-bottom: 1px solid #fde68a; }
+    #list { flex: 1; overflow-y: auto; padding: 8px; }
+    .card { padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 10px; margin-bottom: 8px; cursor: pointer; transition: all 0.15s; background: #fff; }
+    .card:hover, .card.active { border-color: #2563eb; background: #eff6ff; }
+    .card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .name { font-weight: 700; font-size: 15px; }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; color: #fff; white-space: nowrap; }
+    .price { color: #0f766e; font-size: 13px; font-weight: 600; margin-top: 4px; }
+    .note { color: #b45309; font-size: 12px; margin-top: 2px; }
+    .addr { color: #64748b; font-size: 12px; margin-top: 2px; }
+    .actions { margin-top: 6px; display: flex; gap: 10px; }
+    .gmaps-btn { font-size: 12px; color: #2563eb; text-decoration: none; font-weight: 600; }
+    .gmaps-btn:hover { text-decoration: underline; }
+    #map { flex: 1; height: 100%; }
+    #status { padding: 20px; text-align: center; color: #64748b; font-size: 13px; }
+    @media (max-width: 768px) {
+      body { flex-direction: column-reverse; }
+      #sidebar { width: 100%; height: 48vh; border-right: none; border-top: 1px solid #e2e8f0; }
+      #map { height: 52vh; }
+    }
+  </style>
+</head>
+<body>
+  <aside id="sidebar">
+    <div id="header">
+      <div class="top-bar">
+        <h1>🍱 江翠美食地圖 (<span id="count">0</span>)</h1>
+        <div class="top-actions">
+          <button id="randomBtn" class="btn btn-primary" title="從目前篩選結果隨機抽一間">🎲 抽一間</button>
+          <a id="editSheetBtn" class="btn" href="#" target="_blank" rel="noopener" style="display:none;">✏️ 改清單</a>
+        </div>
+      </div>
+      <input id="search" type="text" placeholder="搜尋店名、路名、價位、備註..." />
+      <div id="filters"></div>
+    </div>
+    <div id="banner"></div>
+    <div id="list"><div id="status">載入美食資料中...</div></div>
+  </aside>
+  <main id="map"></main>
+
+  <script>
+    // =========================================================================
+    // 【設定區】請貼上你的 Google Sheets 連結
+    // 1. SHEET_CSV_URL：Google Sheets「檔案 → 共用 → 發佈到網路 → CSV」產生的網址
+    // 2. SHEET_EDIT_URL：Google Sheets 編輯網址（供右上角「✏️ 改清單」按鈕跳轉）
+    // =========================================================================
+    const CONFIG = {
+      SHEET_CSV_URL: "https://docs.google.com/spreadsheets/d/e/2PACX-1vSvvjkX7ccgLOPozgL78C9-q-AQJi3GaJZJRH3lVtaJqqOdmHX72CMOQEwwcJlSEFWIlIzRXQEjrCd-/pub?gid=173744476&single=true&output=csv",
+      SHEET_EDIT_URL: "https://docs.google.com/spreadsheets/d/1h9P49RQM2gSUY_qacUipTGXXxr_dl934yfXSDuJLr5Q/edit"
+    };
+
+    // 內建 22 間備援資料（尚未填寫 SHEET_CSV_URL 或網路暫時失敗時使用）
+    const FALLBACK_SHOPS = [
+      { id: 1, name: "十三號咖哩", category: "咖哩/簡餐", price: "130～180", address: "新北市板橋區雙十路三段10巷13號", note: "", lat: 25.031036, lng: 121.472266 },
+      { id: 2, name: "黃金傳奇", category: "水餃/鍋貼", price: "水餃、鍋貼6.5/顆", address: "新北市板橋區江寧路三段23號", note: "", lat: 25.031645, lng: 121.470953 },
+      { id: 3, name: "阿準河粉", category: "異國料理", price: "100～150", address: "新北市板橋區雙十路三段48號", note: "", lat: 25.031402, lng: 121.471101 },
+      { id: 4, name: "龍門客棧便當", category: "便當/自助餐", price: "60起", address: "新北市板橋區雙十路三段15號", note: "", lat: 25.031165, lng: 121.470933 },
+      { id: 5, name: "濟州島韓國烤肉店", category: "異國料理", price: "大部份130～150", address: "新北市板橋區文化路二段263巷17號", note: "小菜無限續", lat: 25.029362, lng: 121.470792 },
+      { id: 6, name: "對味小廚（便當）", category: "便當/自助餐", price: "80～130", address: "新北市板橋區文化路二段263巷20號", note: "", lat: 25.029661, lng: 121.471224 },
+      { id: 7, name: "京碗黃悶雞", category: "飯/麵/熱食", price: "190～230", address: "新北市板橋區仁化街4號", note: "", lat: 25.031457, lng: 121.474242 },
+      { id: 8, name: "珍味食堂（便當）", category: "便當/自助餐", price: "70～120", address: "新北市板橋區松柏街59號", note: "", lat: 25.030511, lng: 121.475734 },
+      { id: 9, name: "福隆月台便當", category: "便當/自助餐", price: "75", address: "新北市板橋區松柏街39號", note: "", lat: 25.030420, lng: 121.475437 },
+      { id: 10, name: "豐穗牛肉麵", category: "飯/麵/熱食", price: "50～210", address: "新北市板橋區仁化街42巷27號", note: "", lat: 25.030793, lng: 121.475846 },
+      { id: 11, name: "關山便當", category: "便當/自助餐", price: "80～130", address: "新北市板橋區雙十路二段80號", note: "", lat: 25.028300, lng: 121.475074 },
+      { id: 12, name: "泰晶晶泰式料理", category: "異國料理", price: "便當130 單點100～200", address: "新北市板橋區雙十路二段18號", note: "", lat: 25.027087, lng: 121.476494 },
+      { id: 13, name: "甘泉魚麵", category: "飯/麵/熱食", price: "145~190", address: "新北市板橋區雙十路二段10之1號", note: "會員卡送飲料", lat: 25.026729, lng: 121.476612 },
+      { id: 14, name: "八方雲集", category: "水餃/鍋貼", price: "水餃、鍋貼7/顆", address: "新北市板橋區莊敬路38號", note: "", lat: 25.027099, lng: 121.472801 },
+      { id: 15, name: "水餃飽店", category: "水餃/鍋貼", price: "水餃 6/顆", address: "新北市板橋區莊敬路80號", note: "", lat: 25.025072, lng: 121.471495 },
+      { id: 16, name: "元氣家族（飯麵）", category: "飯/麵/熱食", price: "40～85", address: "新北市板橋區莊敬路161號", note: "", lat: 25.024625, lng: 121.471496 },
+      { id: 17, name: "明記黃金雞腿王（便當）", category: "便當/自助餐", price: "80～140", address: "新北市板橋區莒光路9號", note: "", lat: 25.024845, lng: 121.469817 },
+      { id: 18, name: "MABO POKE 夏威夷沙拉拌飯", category: "健康餐/蔬食", price: "130起", address: "新北市板橋區文化路一段311之3號", note: "", lat: 25.020329, lng: 121.465964 },
+      { id: 19, name: "HALOA POKE 夏威夷拌飯", category: "健康餐/蔬食", price: "165起", address: "新北市板橋區雙十路二段100號", note: "", lat: 25.028573, lng: 121.474671 },
+      { id: 20, name: "光軒蔬食", category: "健康餐/蔬食", price: "60起", address: "新北市板橋區雙十路二段70巷14號", note: "", lat: 25.028374, lng: 121.475754 },
+      { id: 21, name: "二姊麵擔", category: "飯/麵/熱食", price: "60起", address: "新北市板橋區雙十路二段70巷9號", note: "", lat: 25.028392, lng: 121.475451 },
+      { id: 22, name: "享煮健康美味餐盒", category: "健康餐/蔬食", price: "105起", address: "新北市板橋區莊敬路25巷2號", note: "", lat: 25.027741, lng: 121.473784 }
+    ];
+
+    const PALETTE = ["#2563eb", "#ea580c", "#ca8a04", "#dc2626", "#16a34a", "#9333ea", "#0891b2", "#db2777"];
+    const catColorMap = {};
+    function getCatColor(cat) {
+      if (!catColorMap[cat]) {
+        catColorMap[cat] = PALETTE[Object.keys(catColorMap).length % PALETTE.length];
+      }
+      return catColorMap[cat];
+    }
+
+    // RFC 4180 CSV parser
+    function parseCSV(text) {
+      const clean = text.replace(/^\uFEFF/, "");
+      const rows = [];
+      let row = [], cell = "", inQuotes = false;
+      for (let i = 0; i < clean.length; i++) {
+        const ch = clean[i], next = clean[i + 1];
+        if (inQuotes) {
+          if (ch === '"' && next === '"') { cell += '"'; i++; }
+          else if (ch === '"') { inQuotes = false; }
+          else { cell += ch; }
+        } else {
+          if (ch === '"') { inQuotes = true; }
+          else if (ch === ",") { row.push(cell); cell = ""; }
+          else if (ch === "\r" && next === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; i++; }
+          else if (ch === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; }
+          else { cell += ch; }
+        }
+      }
+      if (cell.length > 0 || row.length > 0) { row.push(cell); rows.push(row); }
+      return rows;
+    }
+
+    function rowsToShops(rows) {
+      if (rows.length < 2) return [];
+      const shops = [];
+      for (let i = 1; i < rows.length; i++) {
+        const [name, category, price, address, note, lat, lng, link] = rows[i];
+        const latNum = parseFloat(lat), lngNum = parseFloat(lng);
+        if (!name || !name.trim() || Number.isNaN(latNum) || Number.isNaN(lngNum)) continue;
+        const fullAddr = (address || "").trim();
+        const gmapsUrl = (link && link.trim())
+          ? link.trim()
+          : "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(`${name.trim()} ${fullAddr}`);
+        shops.push({
+          id: shops.length + 1,
+          name: name.trim(),
+          category: (category || "其他").trim(),
+          price: (price || "").trim(),
+          address: fullAddr,
+          note: (note || "").trim(),
+          lat: latNum,
+          lng: lngNum,
+          gmapsUrl
+        });
+      }
+      return shops;
+    }
+
+    const map = L.map("map").setView([25.0285, 121.4728], 16);
+    const googleStreets = L.tileLayer("https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}", {
+      maxZoom: 20, attribution: "&copy; Google Maps"
+    }).addTo(map);
+    const osm = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19, attribution: "&copy; OpenStreetMap"
+    });
+    L.control.layers({ "Google Maps 街道": googleStreets, "OpenStreetMap": osm }).addTo(map);
+
+    [
+      { name: "🚇 捷運江子翠站", lat: 25.0300, lng: 121.4724 },
+      { name: "🚇 捷運新埔站", lat: 25.0235, lng: 121.4684 }
+    ].forEach(m => {
+      L.circleMarker([m.lat, m.lng], { radius: 7, color: "#1e293b", fillColor: "#0ea5e9", fillOpacity: 0.9, weight: 2 })
+        .bindTooltip(m.name, { permanent: true, direction: "top", offset: [0, -6] })
+        .addTo(map);
+    });
+
+    let SHOPS = [];
+    let activeCat = "全部";
+    let query = "";
+    const markers = new Map();
+
+    function makeIcon(color, num) {
+      return L.divIcon({
+        className: "",
+        html: `<div style="background:${color};color:#fff;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.3);">${num}</div>`,
+        iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -14]
+      });
+    }
+
+    function getFiltered() {
+      const q = query.trim().toLowerCase();
+      return SHOPS.filter(s => {
+        if (activeCat !== "全部" && s.category !== activeCat) return false;
+        if (!q) return true;
+        return (s.name + s.price + s.address + s.category + s.note).toLowerCase().includes(q);
+      });
+    }
+
+    function renderFilters() {
+      const cats = ["全部", ...Array.from(new Set(SHOPS.map(s => s.category)))];
+      const el = document.getElementById("filters");
+      el.innerHTML = cats.map(c => `<button class="chip ${activeCat === c ? "active" : ""}" data-cat="${c}">${c}</button>`).join("");
+      el.querySelectorAll(".chip").forEach(btn => {
+        btn.onclick = () => { activeCat = btn.dataset.cat; renderFilters(); render(); };
+      });
+    }
+
+    function focusShop(id) {
+      const s = SHOPS.find(x => x.id === id);
+      const m = markers.get(id);
+      if (s && m) {
+        map.setView([s.lat, s.lng], 18);
+        m.openPopup();
+      }
+      document.querySelectorAll(".card").forEach(c => c.classList.toggle("active", Number(c.dataset.id) === id));
+      const card = document.querySelector(`.card[data-id="${id}"]`);
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    function render() {
+      const filtered = getFiltered();
+      document.getElementById("count").textContent = filtered.length;
+
+      markers.forEach((m, id) => {
+        const show = filtered.some(s => s.id === id);
+        if (show && !map.hasLayer(m)) m.addTo(map);
+        if (!show && map.hasLayer(m)) map.removeLayer(m);
+      });
+
+      const listEl = document.getElementById("list");
+      if (!filtered.length) {
+        listEl.innerHTML = `<div id="status">沒有符合條件的店家</div>`;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map(s => `
+        <div class="card" data-id="${s.id}">
+          <div class="card-top">
+            <span class="name">${s.id}. ${s.name}</span>
+            <span class="badge" style="background:${getCatColor(s.category)}">${s.category}</span>
+          </div>
+          <div class="price">💰 ${s.price || "未填價位"}</div>
+          ${s.note ? `<div class="note">📝 ${s.note}</div>` : ""}
+          <div class="addr">📍 ${s.address}</div>
+          <div class="actions">
+            <a class="gmaps-btn" href="${s.gmapsUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">在 Google Maps 開啟 ↗</a>
+          </div>
+        </div>
+      `).join("");
+
+      listEl.querySelectorAll(".card").forEach(el => {
+        el.onclick = () => focusShop(Number(el.dataset.id));
+      });
+    }
+
+    function mountShops(list) {
+      SHOPS = list.map((s, i) => ({
+        ...s,
+        id: i + 1,
+        gmapsUrl: s.gmapsUrl || ("https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(`${s.name} ${s.address}`))
+      }));
+
+      SHOPS.forEach(s => {
+        const color = getCatColor(s.category);
+        const navUrl = `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}`;
+        const m = L.marker([s.lat, s.lng], { icon: makeIcon(color, s.id) })
+          .bindPopup(`
+            <div style="min-width:210px">
+              <div style="font-weight:700;font-size:15px;margin-bottom:4px;">${s.id}. ${s.name}</div>
+              <div style="color:#0f766e;font-weight:600;margin-bottom:2px;">💰 ${s.price || "未填價位"}</div>
+              ${s.note ? `<div style="color:#b45309;font-size:12px;margin-bottom:2px;">📝 ${s.note}</div>` : ""}
+              <div style="color:#475569;font-size:12px;margin-bottom:8px;">📍 ${s.address}</div>
+              <div style="display:flex;gap:6px;">
+                <a href="${s.gmapsUrl}" target="_blank" rel="noopener" style="background:#2563eb;color:#fff;padding:5px 9px;border-radius:6px;text-decoration:none;font-size:12px;font-weight:600;">Google Maps ↗</a>
+                <a href="${navUrl}" target="_blank" rel="noopener" style="background:#0f766e;color:#fff;padding:5px 9px;border-radius:6px;text-decoration:none;font-size:12px;font-weight:600;">導航 🧭</a>
+              </div>
+            </div>
+          `);
+        markers.set(s.id, m);
+      });
+
+      if (SHOPS.length) {
+        const bounds = L.latLngBounds(SHOPS.map(s => [s.lat, s.lng]));
+        map.fitBounds(bounds.pad(0.15));
+      }
+      renderFilters();
+      render();
+    }
+
+    async function bootstrap() {
+      const params = new URLSearchParams(window.location.search);
+      const csvUrl = params.get("csv") || CONFIG.SHEET_CSV_URL;
+      const editUrl = params.get("edit") || CONFIG.SHEET_EDIT_URL;
+      const banner = document.getElementById("banner");
+
+      if (editUrl) {
+        const btn = document.getElementById("editSheetBtn");
+        btn.href = editUrl;
+        btn.style.display = "inline-flex";
+      }
+
+      if (!csvUrl) {
+        banner.textContent = "目前顯示內建清單。請在 index.html 填入 Google Sheets 發佈的 CSV 網址即可自動同步。";
+        banner.style.display = "block";
+        mountShops(FALLBACK_SHOPS);
+        return;
+      }
+
+      try {
+        const sep = csvUrl.includes("?") ? "&" : "?";
+        const resp = await fetch(csvUrl + sep + "_t=" + Date.now());
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const text = await resp.text();
+        const shops = rowsToShops(parseCSV(text));
+        if (!shops.length) throw new Error("CSV 無有效座標資料");
+        mountShops(shops);
+      } catch (err) {
+        banner.textContent = `讀取 Google Sheets 失敗（${err.message}），暫時顯示內建清單。`;
+        banner.style.display = "block";
+        mountShops(FALLBACK_SHOPS);
+      }
+    }
+
+    document.getElementById("search").addEventListener("input", e => {
+      query = e.target.value;
+      render();
+    });
+
+    document.getElementById("randomBtn").addEventListener("click", () => {
+      const filtered = getFiltered();
+      if (!filtered.length) return;
+      const pick = filtered[Math.floor(Math.random() * filtered.length)];
+      focusShop(pick.id);
+    });
+
+    bootstrap();
+  </script>
+</body>
+</html>
