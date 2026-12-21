@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>板橋午餐美食地圖</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC", "Microsoft JhengHei", sans-serif; display: flex; height: 100vh; background: #f8fafc; color: #0f172a; }
+    #sidebar { width: 380px; max-width: 100%; display: flex; flex-direction: column; border-right: 1px solid #e2e8f0; background: #fff; z-index: 2; }
+    #header { padding: 14px 16px; border-bottom: 1px solid #e2e8f0; }
+    .top-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+    .top-bar h1 { margin: 0; font-size: 17px; }
+    .top-actions { display: flex; gap: 6px; }
+    .btn { border: 1px solid #cbd5e1; background: #fff; color: #0f172a; padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+    .btn:hover { border-color: #2563eb; color: #2563eb; }
+    .btn-primary { background: #2563eb; color: #fff; border-color: #2563eb; }
+    .btn-primary:hover { opacity: 0.9; color: #fff; }
+    #search { width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; }
+    #filters { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .chip { border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; padding: 4px 10px; border-radius: 999px; font-size: 12px; cursor: pointer; }
+    .chip.active { background: #2563eb; color: #fff; border-color: #2563eb; }
+    #list { flex: 1; overflow-y: auto; padding: 8px; }
+    .card { padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 10px; margin-bottom: 8px; cursor: pointer; transition: all 0.15s; background: #fff; }
+    .card:hover, .card.active { border-color: #2563eb; background: #eff6ff; }
+    .card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .name { font-weight: 700; font-size: 15px; }
+    .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; color: #fff; white-space: nowrap; }
+    .price { color: #0f766e; font-size: 13px; font-weight: 600; margin-top: 4px; }
+    .note { color: #b45309; font-size: 12px; margin-top: 2px; }
+    .addr { color: #64748b; font-size: 12px; margin-top: 2px; }
+    .actions { margin-top: 6px; display: flex; gap: 10px; }
+    .gmaps-btn { font-size: 12px; color: #2563eb; text-decoration: none; font-weight: 600; }
+    .gmaps-btn:hover { text-decoration: underline; }
+    #map { flex: 1; height: 100%; }
+    #status { padding: 20px; text-align: center; color: #64748b; font-size: 13px; }
+    @media (max-width: 768px) {
+      body { flex-direction: column-reverse; }
+      #sidebar { width: 100%; height: 48vh; border-right: none; border-top: 1px solid #e2e8f0; }
+      #map { height: 52vh; }
+    }
+  </style>
+</head>
+<body>
+  <aside id="sidebar">
+    <div id="header">
+      <div class="top-bar">
+        <h1>🍱 午餐地圖 (<span id="count">0</span>)</h1>
+        <div class="top-actions">
+          <button id="randomBtn" class="btn btn-primary" title="從目前篩選結果隨機抽一間">🎲 抽一間</button>
+          <a id="editSheetBtn" class="btn" href="#" target="_blank" rel="noopener">✏️ 改清單</a>
+        </div>
+      </div>
+      <input id="search" type="text" placeholder="搜尋店名、路名、價位、備註..." />
+      <div id="filters"></div>
+    </div>
+    <div id="list"><div id="status">載入 Google Sheets 資料中...</div></div>
+  </aside>
+  <main id="map"></main>
+
+  <script>
+    const PALETTE = ["#2563eb", "#ea580c", "#ca8a04", "#dc2626", "#16a34a", "#9333ea", "#0891b2", "#db2777"];
+    const catColorMap = {};
+    function getCatColor(cat) {
+      if (!catColorMap[cat]) {
+        const idx = Object.keys(catColorMap).length % PALETTE.length;
+        catColorMap[cat] = PALETTE[idx];
+      }
+      return catColorMap[cat];
+    }
+
+    const map = L.map("map").setView([25.0285, 121.4728], 16);
+    const googleStreets = L.tileLayer("https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}", {
+      maxZoom: 20, attribution: "&copy; Google Maps"
+    }).addTo(map);
+    const osm = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19, attribution: "&copy; OpenStreetMap"
+    });
+    L.control.layers({ "Google Maps 街道": googleStreets, "OpenStreetMap": osm }).addTo(map);
+
+    [
+      { name: "🚇 捷運江子翠站", lat: 25.0300, lng: 121.4724 },
+      { name: "🚇 捷運新埔站", lat: 25.0235, lng: 121.4684 }
+    ].forEach(m => {
+      L.circleMarker([m.lat, m.lng], { radius: 7, color: "#1e293b", fillColor: "#0ea5e9", fillOpacity: 0.9, weight: 2 })
+        .bindTooltip(m.name, { permanent: true, direction: "top", offset: [0, -6] })
+        .addTo(map);
+    });
+
+    let SHOPS = [];
+    let activeCat = "全部";
+    let query = "";
+    const markers = new Map();
+
+    function makeIcon(color, num) {
+      return L.divIcon({
+        className: "",
+        html: `<div style="background:${color};color:#fff;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.3);">${num}</div>`,
+        iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -14]
+      });
+    }
+
+    function getFiltered() {
+      const q = query.trim().toLowerCase();
+      return SHOPS.filter(s => {
+        if (activeCat !== "全部" && s.category !== activeCat) return false;
+        if (!q) return true;
+        return (s.name + s.price + s.address + s.category + s.note).toLowerCase().includes(q);
+      });
+    }
+
+    function renderFilters() {
+      const cats = ["全部", ...Array.from(new Set(SHOPS.map(s => s.category)))];
+      const el = document.getElementById("filters");
+      el.innerHTML = cats.map(c => `<button class="chip ${activeCat === c ? "active" : ""}" data-cat="${c}">${c}</button>`).join("");
+      el.querySelectorAll(".chip").forEach(btn => {
+        btn.onclick = () => { activeCat = btn.dataset.cat; renderFilters(); render(); };
+      });
+    }
+
+    function focusShop(id) {
+      const s = SHOPS.find(x => x.id === id);
+      const m = markers.get(id);
+      if (s && m) {
+        map.setView([s.lat, s.lng], 18);
+        m.openPopup();
+      }
+      document.querySelectorAll(".card").forEach(c => c.classList.toggle("active", Number(c.dataset.id) === id));
+      const card = document.querySelector(`.card[data-id="${id}"]`);
+      if (card) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    function render() {
+      const filtered = getFiltered();
+      document.getElementById("count").textContent = filtered.length;
+
+      markers.forEach((m, id) => {
+        const show = filtered.some(s => s.id === id);
+        if (show && !map.hasLayer(m)) m.addTo(map);
+        if (!show && map.hasLayer(m)) map.removeLayer(m);
+      });
+
+      const listEl = document.getElementById("list");
+      if (!filtered.length) {
+        listEl.innerHTML = `<div id="status">沒有符合條件的店家</div>`;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map(s => `
+        <div class="card" data-id="${s.id}">
+          <div class="card-top">
+            <span class="name">${s.id}. ${s.name}</span>
+            <span class="badge" style="background:${getCatColor(s.category)}">${s.category}</span>
+          </div>
+          <div class="price">💰 ${s.price || "未填價位"}</div>
+          ${s.note ? `<div class="note">📝 ${s.note}</div>` : ""}
+          <div class="addr">📍 ${s.address}</div>
+          <div class="actions">
+            <a class="gmaps-btn" href="${s.gmapsUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation()">在 Google Maps 開啟 ↗</a>
+          </div>
+        </div>
+      `).join("");
+
+      listEl.querySelectorAll(".card").forEach(el => {
+        el.onclick = () => focusShop(Number(el.dataset.id));
+      });
+    }
+
+    function initData(payload) {
+      SHOPS = payload.shops || [];
+      if (payload.sheetUrl) {
+        document.getElementById("editSheetBtn").href = payload.sheetUrl;
+      }
+      SHOPS.forEach(s => {
+        const color = getCatColor(s.category);
+        const navUrl = `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}`;
+        const m = L.marker([s.lat, s.lng], { icon: makeIcon(color, s.id) })
+          .bindPopup(`
+            <div style="min-width:210px">
+              <div style="font-weight:700;font-size:15px;margin-bottom:4px;">${s.id}. ${s.name}</div>
+              <div style="color:#0f766e;font-weight:600;margin-bottom:2px;">💰 ${s.price || "未填價位"}</div>
+              ${s.note ? `<div style="color:#b45309;font-size:12px;margin-bottom:2px;">📝 ${s.note}</div>` : ""}
+              <div style="color:#475569;font-size:12px;margin-bottom:8px;">📍 ${s.address}</div>
+              <div style="display:flex;gap:6px;">
+                <a href="${s.gmapsUrl}" target="_blank" rel="noopener" style="background:#2563eb;color:#fff;padding:5px 9px;border-radius:6px;text-decoration:none;font-size:12px;font-weight:600;">Google Maps ↗</a>
+                <a href="${navUrl}" target="_blank" rel="noopener" style="background:#0f766e;color:#fff;padding:5px 9px;border-radius:6px;text-decoration:none;font-size:12px;font-weight:600;">導航 🧭</a>
+              </div>
+            </div>
+          `);
+        markers.set(s.id, m);
+      });
+
+      if (SHOPS.length) {
+        const bounds = L.latLngBounds(SHOPS.map(s => [s.lat, s.lng]));
+        map.fitBounds(bounds.pad(0.15));
+      }
+      renderFilters();
+      render();
+    }
+
+    document.getElementById("search").addEventListener("input", e => {
+      query = e.target.value;
+      render();
+    });
+
+    document.getElementById("randomBtn").addEventListener("click", () => {
+      const filtered = getFiltered();
+      if (!filtered.length) return;
+      const pick = filtered[Math.floor(Math.random() * filtered.length)];
+      focusShop(pick.id);
+    });
+
+    if (typeof google !== "undefined" && google.script && google.script.run) {
+      google.script.run
+        .withSuccessHandler(initData)
+        .withFailureHandler(err => {
+          document.getElementById("list").innerHTML = `<div id="status">讀取失敗：${err.message}</div>`;
+        })
+        .getMapData();
+    } else {
+      document.getElementById("list").innerHTML = `<div id="status">此檔案需部署於 Google Apps Script Web App 中執行。</div>`;
+    }
+  </script>
+</body>
+</html>
